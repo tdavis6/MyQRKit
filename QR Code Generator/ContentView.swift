@@ -609,6 +609,9 @@ struct ContentView: View {
         )
         .textFieldStyle(.roundedBorder)
         .tint(.secondary)
+        .keyboardType(.URL)
+        .textInputAutocapitalization(.never)
+        .autocorrectionDisabled()
         .onChange(of: inputData) { generateQRCode() }
     }
 
@@ -1113,11 +1116,13 @@ struct AboutView: View {
         ScrollView {
             VStack(spacing: 22) {
                 VStack(spacing: 12) {
-                    Image(systemName: "qrcode")
-                        .font(.system(size: 52, weight: .semibold))
-                        .foregroundStyle(.white)
+                    Image("AppLogo")
+                        .resizable()
+                        .scaledToFit()
                         .frame(width: 104, height: 104)
-                        .background(Color.accentColor, in: RoundedRectangle(cornerRadius: 26))
+                        .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
+                        .shadow(color: .black.opacity(0.15), radius: 8, y: 4)
+                        .accessibilityLabel("MyQRKit logo")
                     Text("MyQRKit")
                         .font(.system(size: 30, weight: .bold, design: .rounded))
                     Text("Simple QR codes, made your way.")
