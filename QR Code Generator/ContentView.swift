@@ -3,6 +3,7 @@ import CoreImage.CIFilterBuiltins
 import CoreLocation
 import SystemConfiguration.CaptiveNetwork
 import Photos
+import PhotosUI
 import UIKit
 
 // Extension to resign first responder (dismiss keyboard)
@@ -38,6 +39,19 @@ struct ContentView: View {
         case geo   = "Location"
         case event = "Event"
         var id: String { rawValue }
+        var icon: String {
+            switch self {
+            case .url: return "link"
+            case .text: return "text.alignleft"
+            case .phone: return "phone"
+            case .sms: return "message"
+            case .email: return "envelope"
+            case .wifi: return "wifi"
+            case .vcard: return "person.crop.circle"
+            case .geo: return "mappin.and.ellipse"
+            case .event: return "calendar"
+            }
+        }
     }
     enum WiFiEncryption: String, CaseIterable, Identifiable {
         case open = "nopass", wep = "WEP", wpa = "WPA"
@@ -49,6 +63,61 @@ struct ContentView: View {
             case .wpa:  return "WPA/WPA2/WPA3"
             }
         }
+    }
+    enum ModuleStyle: String, CaseIterable, Identifiable {
+        case square  = "Square"
+        case rounded = "Rounded"
+        case dots    = "Dots"
+        var id: String { rawValue }
+    }
+    enum ColorPreset: String, CaseIterable, Identifiable {
+        case classic = "Classic"
+        case midnight = "Midnight"
+        case forest = "Forest"
+        case berry = "Berry"
+
+        var id: String { rawValue }
+        var foreground: Color {
+            switch self {
+            case .classic: return .black
+            case .midnight: return Color(red: 0.04, green: 0.12, blue: 0.24)
+            case .forest: return Color(red: 0.04, green: 0.24, blue: 0.16)
+            case .berry: return Color(red: 0.34, green: 0.05, blue: 0.18)
+            }
+        }
+        var background: Color {
+            switch self {
+            case .classic: return .white
+            case .midnight: return Color(red: 0.88, green: 0.93, blue: 1)
+            case .forest: return Color(red: 0.88, green: 0.98, blue: 0.91)
+            case .berry: return Color(red: 1, green: 0.91, blue: 0.95)
+            }
+        }
+    }
+    struct ColorValue: Codable {
+        let red: Double
+        let green: Double
+        let blue: Double
+
+        init(_ color: Color) {
+            let uiColor = UIColor(color)
+            var red: CGFloat = 0
+            var green: CGFloat = 0
+            var blue: CGFloat = 0
+            uiColor.getRed(&red, green: &green, blue: &blue, alpha: nil)
+            self.red = Double(red)
+            self.green = Double(green)
+            self.blue = Double(blue)
+        }
+
+        var color: Color { Color(red: red, green: green, blue: blue) }
+    }
+    struct SavedColorPreset: Identifiable, Codable {
+        let id: UUID
+        let name: String
+        let foreground: ColorValue
+        let background: ColorValue
+        let border: ColorValue
     }
     enum GeoInputType: String, CaseIterable, Identifiable {
         case address     = "Address"
@@ -96,6 +165,20 @@ struct ContentView: View {
     @State private var qrImage: UIImage?
     @State private var showShareSheet = false
 
+    // QR appearance
+    @State private var foregroundColor = Color.black
+    @State private var backgroundColor = Color.white
+    @State private var borderColor = Color.black
+    @State private var borderWidth: Double = 0
+    @State private var cornerRadius: Double = 0
+    @State private var moduleStyle = ModuleStyle.square
+    @State private var logoItem: PhotosPickerItem?
+    @State private var logoImage: UIImage?
+    @State private var showCustomization = false
+    @State private var showSavePreset = false
+    @State private var presetName = ""
+    @State private var customPresets: [SavedColorPreset] = ContentView.loadCustomPresets()
+
     // Zoom/slide state
     @State private var isZoomed       = false
 
@@ -106,60 +189,361 @@ struct ContentView: View {
 
     var body: some View {
         ZStack {
-            // 1) Main UI, blurred when zoomed
             NavigationStack {
-                ZStack {
-                    Color(.systemBackground)
-                        .ignoresSafeArea()
-                        .onTapGesture { UIApplication.shared.endEditing() }
-
-                    GeometryReader { geo in
-                        VStack(spacing: 16) {
-                            typePicker
-                            dynamicForm
-                                .padding(.horizontal)
-                            qrPreview(in: geo.size)
-                                .padding()
-                            Spacer()
-                        }
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 18) {
+                        previewCard
+                        typeSelector
+                        inputCard
                     }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 12)
                 }
-                .navigationTitle("QR Code Generator")
+                .background(Color(.systemGroupedBackground).ignoresSafeArea())
+                .scrollDismissesKeyboard(.interactively)
+                .navigationTitle("QR Code")
+                .navigationBarTitleDisplayMode(.inline)
                 .toolbar { toolbarButtons }
+                .onTapGesture { UIApplication.shared.endEditing() }
                 .onAppear { generateQRCode() }
+                .onChange(of: foregroundColor) { generateQRCode() }
+                .onChange(of: backgroundColor) { generateQRCode() }
+                .onChange(of: borderColor) { generateQRCode() }
+                .onChange(of: borderWidth) { generateQRCode() }
+                .onChange(of: cornerRadius) { generateQRCode() }
+                .onChange(of: moduleStyle) { generateQRCode() }
+                .onChange(of: logoItem) { _, item in loadLogo(from: item) }
+                .sheet(isPresented: $showCustomization) { customizationSheet }
             }
             .blur(radius: isZoomed ? 10 : 0)
-            .animation(.easeInOut(duration: 0.3), value: isZoomed)
+            .animation(.easeInOut(duration: 0.25), value: isZoomed)
 
-            // 2) Overlay: darkened + slide-up QR
-            GeometryReader { geo in
-                ZStack {
-                    Color.black
-                        .opacity(isZoomed ? 0.6 : 0)
-                        .ignoresSafeArea()
-                        .onTapGesture {
-                            if isZoomed {
-                                withAnimation { isZoomed = false }
+            if isZoomed, let img = qrImage {
+                Color.black.opacity(0.72)
+                    .ignoresSafeArea()
+                    .onTapGesture { withAnimation { isZoomed = false } }
+                Image(uiImage: img)
+                    .resizable()
+                    .interpolation(.none)
+                    .scaledToFit()
+                    .padding(24)
+                    .background(Color.white, in: RoundedRectangle(cornerRadius: 20))
+                    .shadow(radius: 20)
+                    .padding(24)
+                    .onTapGesture { }
+            }
+        }
+    }
+
+    private var typeSelector: some View {
+        Picker("Type", selection: $selectedType) {
+            ForEach(DataType.allCases) { type in
+                Label(type.rawValue, systemImage: type.icon).tag(type)
+            }
+        }
+        .pickerStyle(.menu)
+        .onChange(of: selectedType) {
+            clearInputs()
+            generateQRCode()
+            UIApplication.shared.endEditing()
+        }
+    }
+
+    private var inputCard: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack {
+                Text(selectedType.rawValue)
+                    .font(.headline)
+                Spacer()
+                Button {
+                    showCustomization = true
+                } label: {
+                    Image(systemName: "paintbrush")
+                }
+                .buttonStyle(.bordered)
+                .accessibilityLabel("Style")
+            }
+            dynamicForm
+        }
+        .padding(16)
+        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 18))
+    }
+
+    private var previewCard: some View {
+        VStack(spacing: 14) {
+            qrPreview(in: CGSize(width: 320, height: 320))
+                .frame(height: 270)
+                .frame(maxWidth: .infinity)
+                .background(backgroundColor, in: RoundedRectangle(cornerRadius: 16))
+                .clipShape(RoundedRectangle(cornerRadius: 16))
+            HStack(spacing: 12) {
+                Button(action: savePhoto) {
+                    Label("Save", systemImage: "square.and.arrow.down")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent)
+                Button { showShareSheet = true } label: {
+                    Label("Share", systemImage: "square.and.arrow.up")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.bordered)
+            }
+        }
+        .padding(16)
+        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 18))
+        .sheet(isPresented: $showShareSheet) {
+            if let img = qrImage { ShareSheet(activityItems: [img]) }
+        }
+    }
+
+    private var customizationSheet: some View {
+        NavigationStack {
+            Form {
+                Section("Colors") { colorControls }
+                Section("Pattern") { moduleStyleRow }
+                Section("Frame") {
+                    Text("Border width")
+                    Slider(value: $borderWidth, in: 0...24, step: 1)
+                    cornerRadiusRow
+                }
+                Section("Logo") { logoRow }
+            }
+            .navigationTitle("Style QR Code")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Reset") { resetAppearance() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { showCustomization = false }
+                }
+            }
+            .alert("Save color preset", isPresented: $showSavePreset) {
+                TextField("Preset name", text: $presetName)
+                Button("Save") { saveCurrentPreset() }
+                Button("Cancel", role: .cancel) { }
+            } message: {
+                Text("Save these colors for later.")
+            }
+        }
+    }
+
+    private var colorControls: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("Presets")
+                .font(.subheadline.weight(.medium))
+            HStack(spacing: 12) {
+                ForEach(ColorPreset.allCases) { preset in
+                    Button {
+                        foregroundColor = preset.foreground
+                        backgroundColor = preset.background
+                        borderColor = preset.foreground
+                        generateQRCode()
+                    } label: {
+                        VStack(spacing: 5) {
+                            Circle()
+                                .fill(preset.foreground)
+                                .overlay(Circle().stroke(.secondary.opacity(0.35), lineWidth: 1))
+                                .frame(width: 30, height: 30)
+                                .background(preset.background, in: Circle().inset(by: -5))
+                            Text(preset.rawValue)
+                                .font(.caption2)
+                                .foregroundStyle(.primary)
+                        }
+                    }
+                    .buttonStyle(.plain)
+                    .frame(maxWidth: .infinity)
+                    .accessibilityLabel("Use \(preset.rawValue) colors")
+                }
+            }
+            if !customPresets.isEmpty {
+                Text("My presets")
+                    .font(.subheadline.weight(.medium))
+                ForEach(customPresets) { preset in
+                    HStack {
+                        Button {
+                            apply(preset)
+                        } label: {
+                            HStack {
+                                Circle()
+                                    .fill(preset.foreground.color)
+                                    .frame(width: 24, height: 24)
+                                    .overlay(Circle().stroke(.secondary.opacity(0.35), lineWidth: 1))
+                                Text(preset.name)
+                                Spacer()
                             }
                         }
-
-                    if isZoomed, let img = qrImage {
-                        Image(uiImage: img)
-                            .resizable()
-                            .interpolation(.none)
-                            .scaledToFit()
-                            .frame(width: geo.size.width * 0.8)
-                            .cornerRadius(12)
-                            .shadow(radius: 10)
-                            .offset(y: isZoomed ? 0 : geo.size.height)
-                            .animation(.spring(response: 0.4, dampingFraction: 0.7), value: isZoomed)
-                            .onTapGesture { /* consume tap */ }
+                        .buttonStyle(.plain)
+                        Button(role: .destructive) {
+                            delete(preset)
+                        } label: {
+                            Image(systemName: "trash")
+                        }
+                        .buttonStyle(.borderless)
                     }
                 }
-                .allowsHitTesting(isZoomed)
             }
-            .ignoresSafeArea()
+            Button {
+                presetName = ""
+                showSavePreset = true
+            } label: {
+                Label("Save current colors", systemImage: "plus.circle")
+            }
+            Divider()
+            colorPickerRow("QR color", selection: $foregroundColor)
+            colorPickerRow("Background", selection: $backgroundColor)
+            colorPickerRow("Border", selection: $borderColor)
+            if !hasReadableContrast {
+                Label("Choose contrasting QR and background colors.", systemImage: "exclamationmark.triangle.fill")
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+            }
         }
+    }
+
+    private func colorPickerRow(_ title: String, selection: Binding<Color>) -> some View {
+        HStack {
+            Text(title)
+            Spacer()
+            ColorPicker("", selection: selection, supportsOpacity: false)
+                .labelsHidden()
+        }
+    }
+
+    private var hasReadableContrast: Bool {
+        let foreground = UIColor(foregroundColor)
+        let background = UIColor(backgroundColor)
+        var fr: CGFloat = 0, fg: CGFloat = 0, fb: CGFloat = 0
+        var br: CGFloat = 0, bg: CGFloat = 0, bb: CGFloat = 0
+        foreground.getRed(&fr, green: &fg, blue: &fb, alpha: nil)
+        background.getRed(&br, green: &bg, blue: &bb, alpha: nil)
+        let foregroundLuma = (0.299 * fr) + (0.587 * fg) + (0.114 * fb)
+        let backgroundLuma = (0.299 * br) + (0.587 * bg) + (0.114 * bb)
+        return abs(foregroundLuma - backgroundLuma) > 0.35
+    }
+
+    private func apply(_ preset: SavedColorPreset) {
+        foregroundColor = preset.foreground.color
+        backgroundColor = preset.background.color
+        borderColor = preset.border.color
+        generateQRCode()
+    }
+
+    private func saveCurrentPreset() {
+        let trimmedName = presetName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedName.isEmpty else { return }
+        let preset = SavedColorPreset(
+            id: UUID(),
+            name: trimmedName,
+            foreground: ColorValue(foregroundColor),
+            background: ColorValue(backgroundColor),
+            border: ColorValue(borderColor)
+        )
+        customPresets.removeAll { $0.name.caseInsensitiveCompare(trimmedName) == .orderedSame }
+        customPresets.insert(preset, at: 0)
+        persistCustomPresets()
+    }
+
+    private func delete(_ preset: SavedColorPreset) {
+        customPresets.removeAll { $0.id == preset.id }
+        persistCustomPresets()
+    }
+
+    private func persistCustomPresets() {
+        guard let data = try? JSONEncoder().encode(customPresets) else { return }
+        UserDefaults.standard.set(data, forKey: "savedColorPresets")
+    }
+
+    private static func loadCustomPresets() -> [SavedColorPreset] {
+        guard let data = UserDefaults.standard.data(forKey: "savedColorPresets"),
+              let presets = try? JSONDecoder().decode([SavedColorPreset].self, from: data) else {
+            return []
+        }
+        return presets
+    }
+
+    private var moduleStyleRow: some View {
+        Picker("Pattern", selection: $moduleStyle) {
+            ForEach(ModuleStyle.allCases) { style in
+                Text(style.rawValue).tag(style)
+            }
+        }
+        .pickerStyle(.segmented)
+    }
+
+    private var borderRow: some View {
+        HStack {
+            ColorPicker("Border", selection: $borderColor, supportsOpacity: false)
+            Spacer()
+            Text(borderWidthLabel)
+                .font(.caption)
+        }
+    }
+
+    private var cornerRadiusRow: some View {
+        HStack {
+            Text("Frame corners")
+            Slider(value: $cornerRadius, in: 0...40, step: 1)
+            Text(cornerRadiusLabel)
+                .font(.caption)
+                .frame(width: 24)
+        }
+    }
+
+    private var logoRow: some View {
+        HStack {
+            PhotosPicker(selection: $logoItem, matching: .images) {
+                Label(logoButtonTitle, systemImage: "photo")
+            }
+            if let logoImage {
+                Image(uiImage: logoImage)
+                    .resizable()
+                    .scaledToFit()
+                    .frame(width: 32, height: 32)
+                    .clipShape(RoundedRectangle(cornerRadius: 6))
+                Button("Remove", role: .destructive) {
+                    logoItem = nil
+                    self.logoImage = nil
+                    generateQRCode()
+                }
+            }
+        }
+    }
+
+    private var logoButtonTitle: String {
+        logoImage == nil ? "Add logo" : "Change logo"
+    }
+
+    private func loadLogo(from item: PhotosPickerItem?) {
+        guard let item else { return }
+        Task {
+            guard let data = try? await item.loadTransferable(type: Data.self),
+                  let image = UIImage(data: data) else { return }
+            await MainActor.run {
+                logoImage = image
+                generateQRCode()
+            }
+        }
+    }
+
+    private var cornerRadiusLabel: String {
+        String(Int(cornerRadius))
+    }
+
+    private var borderWidthLabel: String {
+        "Border \(Int(borderWidth)) pt"
+    }
+
+    private func resetAppearance() {
+        foregroundColor = .black
+        backgroundColor = .white
+        borderColor = .black
+        borderWidth = 0
+        cornerRadius = 0
+        moduleStyle = .square
+        logoItem = nil
+        logoImage = nil
+        generateQRCode()
     }
 
     // MARK: - QR Preview
@@ -398,19 +782,6 @@ struct ContentView: View {
     // MARK: – Toolbar
     private var toolbarButtons: some ToolbarContent {
         ToolbarItemGroup(placement: .navigationBarTrailing) {
-            Button(action: savePhoto) {
-                Label("Save", systemImage: "square.and.arrow.down")
-            }
-            Button {
-                showShareSheet = true
-            } label: {
-                Label("Share", systemImage: "square.and.arrow.up")
-            }
-            .sheet(isPresented: $showShareSheet) {
-                if let img = qrImage {
-                    ShareSheet(activityItems: [img])
-                }
-            }
             NavigationLink(destination: AboutView()) {
                 Label("About", systemImage: "info.circle")
             }
@@ -545,11 +916,143 @@ struct ContentView: View {
         }
 
         filter.setValue(Data(payload.utf8), forKey: "inputMessage")
-        if let ci = filter.outputImage?
-            .transformed(by: CGAffineTransform(scaleX: 20, y: 20)),
-           let cg = context.createCGImage(ci, from: ci.extent)
-        {
-            qrImage = UIImage(cgImage: cg)
+        // Reserve more recoverable data for the optional center logo.
+        filter.setValue("H", forKey: "inputCorrectionLevel")
+        guard let source = filter.outputImage,
+              let matrix = moduleMatrix(from: source) else { return }
+        qrImage = decorate(renderModules(matrix))
+    }
+
+    /// Reads the generated QR code into a grid of dark (true) / light (false) modules.
+    /// The grid includes CoreImage's quiet-zone margin.
+    private func moduleMatrix(from source: CIImage) -> [[Bool]]? {
+        guard let cg = context.createCGImage(source, from: source.extent) else { return nil }
+        let width = cg.width, height = cg.height
+        var pixels = [UInt8](repeating: 255, count: width * height)
+        let drawn: Bool = pixels.withUnsafeMutableBytes { buffer in
+            guard let ctx = CGContext(
+                data: buffer.baseAddress, width: width, height: height,
+                bitsPerComponent: 8, bytesPerRow: width,
+                space: CGColorSpaceCreateDeviceGray(),
+                bitmapInfo: CGImageAlphaInfo.none.rawValue
+            ) else { return false }
+            ctx.interpolationQuality = .none
+            ctx.draw(cg, in: CGRect(x: 0, y: 0, width: width, height: height))
+            return true
+        }
+        guard drawn else { return nil }
+        return (0..<height).map { row in
+            (0..<width).map { col in pixels[row * width + col] < 128 }
+        }
+    }
+
+    /// Draws the module grid in the selected pattern style.
+    private func renderModules(_ matrix: [[Bool]]) -> UIImage {
+        let count = matrix.count
+        let module: CGFloat = 20
+        let side = CGFloat(count) * module
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.opaque = true
+        let finderRange = finderOrigin(in: matrix)
+        return UIGraphicsImageRenderer(size: CGSize(width: side, height: side), format: format).image { _ in
+            UIColor(backgroundColor).setFill()
+            UIRectFill(CGRect(x: 0, y: 0, width: side, height: side))
+            UIColor(foregroundColor).setFill()
+            let path = UIBezierPath()
+            for row in 0..<count {
+                for col in 0..<count where matrix[row][col] {
+                    let rect = CGRect(x: CGFloat(col) * module, y: CGFloat(row) * module,
+                                      width: module, height: module)
+                    let inFinder = isFinderModule(row: row, col: col, count: count, margin: finderRange)
+                    switch moduleStyle {
+                    case .square:
+                        path.append(UIBezierPath(rect: rect))
+                    case .dots where !inFinder:
+                        path.append(UIBezierPath(ovalIn: rect.insetBy(dx: module * 0.06, dy: module * 0.06)))
+                    case .rounded, .dots:
+                        path.append(connectedRoundedModule(rect, row: row, col: col, matrix: matrix))
+                    }
+                }
+            }
+            path.fill()
+        }
+    }
+
+    /// Size of the quiet-zone margin, found from the first dark module.
+    private func finderOrigin(in matrix: [[Bool]]) -> Int {
+        for (i, row) in matrix.enumerated() where row.contains(true) {
+            return i
+        }
+        return 0
+    }
+
+    /// True for modules inside one of the three 7×7 finder ("eye") patterns.
+    private func isFinderModule(row: Int, col: Int, count: Int, margin: Int) -> Bool {
+        let r = row - margin, c = col - margin, n = count - 2 * margin
+        let top = r < 7, left = c < 7, bottom = r >= n - 7, right = c >= n - 7
+        return (top && left) || (top && right) || (bottom && left)
+    }
+
+    /// A module whose outer corners are rounded only where it has no dark neighbors,
+    /// so adjacent modules merge into smooth, blobby shapes.
+    private func connectedRoundedModule(_ rect: CGRect, row: Int, col: Int, matrix: [[Bool]]) -> UIBezierPath {
+        func dark(_ r: Int, _ c: Int) -> Bool {
+            r >= 0 && c >= 0 && r < matrix.count && c < matrix.count && matrix[r][c]
+        }
+        let up = dark(row - 1, col), down = dark(row + 1, col)
+        let left = dark(row, col - 1), right = dark(row, col + 1)
+        let radius = rect.width / 2
+        let tl = (up || left) ? 0 : radius
+        let tr = (up || right) ? 0 : radius
+        let br = (down || right) ? 0 : radius
+        let bl = (down || left) ? 0 : radius
+
+        let path = UIBezierPath()
+        path.move(to: CGPoint(x: rect.minX + tl, y: rect.minY))
+        path.addLine(to: CGPoint(x: rect.maxX - tr, y: rect.minY))
+        path.addArc(withCenter: CGPoint(x: rect.maxX - tr, y: rect.minY + tr), radius: tr,
+                    startAngle: -.pi / 2, endAngle: 0, clockwise: true)
+        path.addLine(to: CGPoint(x: rect.maxX, y: rect.maxY - br))
+        path.addArc(withCenter: CGPoint(x: rect.maxX - br, y: rect.maxY - br), radius: br,
+                    startAngle: 0, endAngle: .pi / 2, clockwise: true)
+        path.addLine(to: CGPoint(x: rect.minX + bl, y: rect.maxY))
+        path.addArc(withCenter: CGPoint(x: rect.minX + bl, y: rect.maxY - bl), radius: bl,
+                    startAngle: .pi / 2, endAngle: .pi, clockwise: true)
+        path.addLine(to: CGPoint(x: rect.minX, y: rect.minY + tl))
+        path.addArc(withCenter: CGPoint(x: rect.minX + tl, y: rect.minY + tl), radius: tl,
+                    startAngle: .pi, endAngle: 3 * .pi / 2, clockwise: true)
+        path.close()
+        return path
+    }
+
+    private func decorate(_ image: UIImage) -> UIImage {
+        let scale = image.scale
+        let size = image.size
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = scale
+        format.opaque = true
+        return UIGraphicsImageRenderer(size: size, format: format).image { renderer in
+            let rect = CGRect(origin: .zero, size: size)
+            UIColor(backgroundColor).setFill()
+            UIBezierPath(roundedRect: rect, cornerRadius: cornerRadius).fill()
+            let contentRect = rect.insetBy(dx: borderWidth, dy: borderWidth)
+            UIBezierPath(roundedRect: contentRect, cornerRadius: max(0, cornerRadius - borderWidth)).addClip()
+            image.draw(in: contentRect)
+            if let logoImage {
+                let logoSide = min(size.width, size.height) * 0.22
+                let logoRect = CGRect(x: (size.width - logoSide) / 2, y: (size.height - logoSide) / 2,
+                                      width: logoSide, height: logoSide)
+                UIColor(backgroundColor).setFill()
+                UIBezierPath(roundedRect: logoRect.insetBy(dx: -logoSide * 0.08, dy: -logoSide * 0.08), cornerRadius: logoSide * 0.12).fill()
+                logoImage.draw(in: logoRect)
+            }
+            if borderWidth > 0 {
+                UIColor(borderColor).setStroke()
+                let path = UIBezierPath(roundedRect: rect.insetBy(dx: borderWidth / 2, dy: borderWidth / 2), cornerRadius: cornerRadius)
+                path.lineWidth = borderWidth
+                path.stroke()
+            }
         }
     }
 
@@ -607,19 +1110,75 @@ struct AppInfo {
 
 struct AboutView: View {
     var body: some View {
-        VStack(spacing: 16) {
-            Text("MyQRKit")
-                .font(.title)
-                .bold()
-            Text("by Tyler Davis")
-                .font(.subheadline)
-            Divider()
-            Text("Version: \(AppInfo.version)")
-            Text("Build: \(AppInfo.build)")
-            Spacer()
+        ScrollView {
+            VStack(spacing: 22) {
+                VStack(spacing: 12) {
+                    Image(systemName: "qrcode")
+                        .font(.system(size: 52, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .frame(width: 104, height: 104)
+                        .background(Color.accentColor, in: RoundedRectangle(cornerRadius: 26))
+                    Text("MyQRKit")
+                        .font(.system(size: 30, weight: .bold, design: .rounded))
+                    Text("Simple QR codes, made your way.")
+                        .foregroundStyle(.secondary)
+                }
+                .padding(.top, 24)
+
+                VStack(spacing: 0) {
+                    aboutRow(title: "Version", value: AppInfo.version)
+                    Divider().padding(.leading, 16)
+                    aboutRow(title: "Build", value: AppInfo.build)
+                    Divider().padding(.leading, 16)
+                    aboutRow(title: "Created by", value: "Tyler Davis")
+                }
+                .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
+
+                VStack(spacing: 0) {
+                    Link(destination: URL(string: "https://apps.apple.com/us/app/myqrkit/id6744710768")!) {
+                        aboutAction(title: "MyQRKit on the App Store", icon: "arrow.up.right.square")
+                    }
+                    Divider().padding(.leading, 52)
+                    Label("No ads", systemImage: "checkmark.seal")
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(16)
+                        .foregroundStyle(.secondary)
+                }
+                .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
+
+                Text("Made with care for quick, beautiful QR codes.")
+                    .font(.footnote)
+                    .foregroundStyle(.tertiary)
+                    .padding(.top, 8)
+            }
+            .padding(.horizontal, 16)
         }
-        .padding()
         .navigationTitle("About")
+        .navigationBarTitleDisplayMode(.inline)
+        .background(Color(.systemGroupedBackground).ignoresSafeArea())
+    }
+
+    private func aboutRow(title: String, value: String) -> some View {
+        HStack {
+            Text(title)
+                .foregroundStyle(.secondary)
+            Spacer()
+            Text(value)
+                .fontWeight(.medium)
+        }
+        .padding(16)
+    }
+
+    private func aboutAction(title: String, icon: String) -> some View {
+        HStack {
+            Label(title, systemImage: icon)
+            Spacer()
+            Image(systemName: "chevron.right")
+                .font(.caption.weight(.bold))
+                .foregroundStyle(.tertiary)
+        }
+        .padding(16)
+        .foregroundStyle(.primary)
     }
 }
 
